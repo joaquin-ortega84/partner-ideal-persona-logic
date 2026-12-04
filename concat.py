@@ -1,8 +1,8 @@
 import pandas as pd
 
-base = '/mnt/c/Users/jortega/code/partner-ideal-persona-logic/japan_data'
-leads = pd.read_csv(f'{base}/japan_leads.csv')
-contacts = pd.read_csv(f'{base}/japan_contacts.csv')
+base = '/mnt/c/Users/jortega/code/partner-ideal-persona-logic'
+leads = pd.read_csv(f'{base}/all_leads.csv')
+contacts = pd.read_csv(f'{base}/all_contacts.csv')
 
 leads.rename(columns={'Company / Account':'Account Name'}, inplace=True)
 leads.rename(columns={'Lead ID':'Related Record ID'}, inplace=True)
@@ -29,4 +29,4 @@ data.drop(columns=["First Name", "Last Name"], inplace=True)
 print(data['lead/contact'].value_counts())
 print(data.shape)
 
-data.to_csv('japan_data/japan_people.csv', index=None, encoding='utf-8-sig')
+data.to_csv('data.csv', index=None, encoding='utf-8-sig')
