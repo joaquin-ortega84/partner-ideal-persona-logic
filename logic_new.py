@@ -37,8 +37,15 @@ Qualifying levels per persona
 
 Usage
 -----
-    python new_logic.py input.xlsx output.csv \
-        --title-col Title --level-col "Job Level"
+    python logic_new.py input.xlsx output.csv \
+        --title-col "CM Title" --level-col "LeadorContact.Job_Level" \
+        --region-col "Activity Region L2"
+
+Japan fallback
+--------------
+For rows where Activity Region L2 == "Japan", if no English keyword qualifies,
+Japanese title keywords are checked (substring match). Seniority always comes
+from the Job Level column. See JAPANESE_PERSONA_KEYWORDS.
 """
 
 import argparse
@@ -55,21 +62,21 @@ PERSONA_KEYWORDS = {
         # C-suite
         "ceo", "cto", "chief executive officer", "chief information officer", "chief technology officer",
         "ciso", "cio", "chief security officer", "cso", "cco", "chief commercial officer",
-        "chief revenue officer", "chief experience officer", "chief growth officer",
         "cfo", "chief financial officer", "coo", "chief operating officer", "chief information security officer",
-        "chief product officer", "cpo", "chief services officer", "chief strategy officer", "chief digital officer",
+        "chief product officer", "cpo", "chief services officer", "chief strategy officer", "chief digital officer", "cdto",
         # General & managing leadership
-        "general manager services", "general manager", "general manager it", "general manager digital workplace",
+        "general manager services", "general manager it", "general manager digital workplace",
         "managing director", "managing director it", "managing director digital workplace", "managing partner",
         # IT & information systems
         "it", "information technology", "information systems", "technology", "dsi", "informatique", "architecture", "itsm",
         # Strategy
-        "it strategy", "stategy and innovation", "it strategy","digital strategy",
+        "it strategy", "strategy and innovation", "it strategy",
         # Transformation & innovation
-        "transformation", "transformacion", "innovation", "intelligent automation", "xmo", "modernization"
+        "transformation", "transformacion", "innovation", "intelligent automation", "xmo", "modernization",
         # Managed services & infrastructure
         "managed services", "managed infrastructure services", "infrastructure",
         "geschäftsführer", "geschaftsfuhrer", "strategic tooling", "observability",
+        "help desk", "information security", "digital strategy", "digital promotion",
     ],
 
     "DEX Leadership": [
@@ -77,8 +84,8 @@ PERSONA_KEYWORDS = {
         "digital workplace", "workplace", "workplace services", "workspace", "dwp", "dws",
         "end user services", "end user computing", "end user devices", "eus",
         "endpoint", "end point", "euc", "compute", "computing", "post de travail",
-        "dex", "digital experience", "employee experience", "user experience", "eux", "experience management", "poste de travail",
-        "service desk", "desktop", "desktops", "workforce solution","dx","digital promotion"
+        "dex", "dx", "digital experience", "employee experience", "user experience", "eux", "experience management", "poste de travail",
+        "service desk", "desktop", "desktops", "workforce solution",
     ],
 
     "DEX Managers": [
@@ -87,8 +94,7 @@ PERSONA_KEYWORDS = {
         "end user services", "end user computing", "end user devices", "eus", "dx", "dxp",
         "endpoint", "end point", "euc", "compute", "computing", "post de travail",
         "dex", "digital experience", "employee experience", "user experience", "eux", "experience management", "poste de travail",
-        "service desk", "desktop", "desktops", "workforce solutions","dx","digital promotion"
-
+        "service desk", "desktop", "desktops", "workforce solutions",
     ],
 
     "Alliance & Partnerships": [
@@ -194,9 +200,127 @@ EXCLUSION_KEYWORDS = [
     "erp", "inside",
     "merchandising",
     "security presales", "data center", "agent", "admin", "technician", "supervisor", "coordinator", "professional", "specialist",
-    "assistant manager", "hr transformation", "cyber security", "engineer", "analyst"
+    "assistant manager", "assistant section manager", "user experience designer", "dex sme", "customer transformation", "hr transformation", "cyber security", "engineer", "analyst"
 
 ]
+
+# ---------------------------------------------------------------------------
+# 1b. Japan fallback — Japanese title keywords (from Christine Wu, 9/14/2026)
+# ---------------------------------------------------------------------------
+# Used ONLY for rows where Activity Region L2 == Japan and no English keyword
+# qualified the contact. Seniority still comes from the Job Level column.
+# Only Highest and High priority terms are used. Medium terms (DX推進, デジタル戦略,
+# 働き方改革, ワークスタイル, デジタル推進, 従業員体験) never qualify on their own,
+# per the guidance that they should not qualify automatically.
+# "Conditional" leader titles (リーダー, チームリーダー, グループリーダー, 責任者)
+# are not persona keywords, so they only count when a term above also matches.
+# Matching is substring-based, because Japanese has no word boundaries.
+
+JAPAN_REGION = "Japan"  # compared case-insensitively in is_japan()
+
+JAPANESE_PERSONA_KEYWORDS = {
+    "IT Leadership": [
+        "情報システム", "情シス", "IT企画", "IT戦略", "IT基盤", "ITインフラ",
+        "システム企画", "システム基盤", "社内情報システム", "社内IT", "社内システム",
+    ],
+    "DEX Leadership": [
+        "デジタルワークプレイス", "デジタルワークスペース", "エンドポイント",
+        "PC管理", "PC運用", "クライアント管理", "ヘルプデスク", "サービスデスク",
+        "ユーザーサポート",
+    ],
+    "DEX Managers": [
+        "デジタルワークプレイス", "デジタルワークスペース", "エンドポイント",
+        "PC管理", "PC運用", "クライアント管理", "ヘルプデスク", "サービスデスク",
+        "ユーザーサポート",
+    ],
+    "Senior Service Delivery": [
+        "ITサービスマネジメント", "ITサービス", "IT運用", "システム運用",
+        "運用管理", "運用保守", "ITサポート",
+    ],
+}
+
+# Japanese titles that are excluded outright (Christine: "Usually exclude").
+#
+# Pseudo code:
+#   Japanese exclusion list = [
+#       "係長" -> Assistant Manager / Section Chief
+#       "主任" -> Senior Staff / Supervisor
+#   ]
+#   For every row where Activity Region L2 is Japan:
+#       if the title contains ANY word in the list (plain text search):
+#           do not tag as Ideal Persona, stop here
+#   The check runs before keyword matching, so these titles are excluded
+#   even if an English keyword would otherwise match.
+JAPANESE_EXCLUSION_KEYWORDS = ["係長", "主任"]
+
+# Titles containing Japanese characters (hiragana, katakana, kanji).
+_JAPANESE_CHARS = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+
+# Seniority fallback for Japan rows whose Job Level is blank or unrecognized.
+# Job Level always wins when it is filled in. This table is used only when it isn't.
+#
+# Pseudo code:
+#   For a Japan row with Job Level = Unknown:
+#       Sort the title terms longest first (so 副部長 is checked before 部長).
+#       For each term, if the title contains it, the tier is the mapped value.
+#       If no term matches, the tier stays Unknown.
+#
+# Mapping (Japanese title -> canonical tier):
+#   執行役員                         -> Executive
+#   本部長, 統括部長                  -> Senior Director
+#   部長, 担当部長, 室長, ジェネラルマネージャー -> Director
+#   副部長, 次長                      -> Senior Manager   (DECISION: confirm)
+#   グループマネージャー, グループ長    -> Senior Manager
+#   シニアマネージャー                 -> Senior Manager
+#   課長, マネージャー                 -> Manager
+#   リーダー, チームリーダー, 責任者 etc. -> not mapped (Unknown)
+#   係長, 主任                        -> not mapped (excluded above)
+JAPANESE_PERSONA_KEYWORDS = {
+    "IT Leadership": [
+        "情報システム",          # Information Systems
+        "情シス",                # Corporate IT (short for 情報システム)
+        "IT企画",                # IT Planning
+        "IT戦略",                # IT Strategy
+        "IT基盤",                # IT Infrastructure / IT Platform
+        "ITインフラ",            # IT Infrastructure
+        "システム企画",          # Systems Planning
+        "システム基盤",          # Systems Infrastructure / IT Platform
+        "社内情報システム",      # Corporate Information Systems
+        "社内IT",                # Internal IT / Corporate IT
+        "社内システム",          # Internal Systems / Corporate Systems
+    ],
+    "DEX Leadership": [
+        "デジタルワークプレイス",        # Digital Workplace
+        "デジタルワークスペース",        # Digital Workspace
+        "エンドポイント",                # Endpoint
+        "PC管理",                        # PC Management / Endpoint Management
+        "PC運用",                        # PC Operations / Endpoint Operations
+        "クライアント管理",              # Client Device Management / Endpoint Management
+        "ヘルプデスク",                  # Help Desk
+        "サービスデスク",                # Service Desk
+        "ユーザーサポート",              # User Support / End-User Support
+    ],
+    "DEX Managers": [
+        "デジタルワークプレイス",        # Digital Workplace
+        "デジタルワークスペース",        # Digital Workspace
+        "エンドポイント",                # Endpoint
+        "PC管理",                        # PC Management / Endpoint Management
+        "PC運用",                        # PC Operations / Endpoint Operations
+        "クライアント管理",              # Client Device Management / Endpoint Management
+        "ヘルプデスク",                  # Help Desk
+        "サービスデスク",                # Service Desk
+        "ユーザーサポート",              # User Support / End-User Support
+    ],
+    "Senior Service Delivery": [
+        "ITサービスマネジメント",  # IT Service Management
+        "ITサービス",              # IT Services
+        "IT運用",                  # IT Operations
+        "システム運用",            # Systems Operations
+        "運用管理",                # Operations Management
+        "運用保守",                # Operations & Maintenance
+        "ITサポート",              # IT Support
+    ],
+}
 
 # ---------------------------------------------------------------------------
 # 2. Job level model — 7 canonical tiers + qualifying sets per persona
@@ -220,6 +344,23 @@ LEVEL_ALIASES = {
     "ic": "Entry Level",
 }
 
+JAPANESE_TITLE_TIERS = {
+    "執行役員": "Executive",            # Executive Officer
+    "本部長": "Senior Director",        # Division Head / General Manager
+    "統括部長": "Senior Director",      # Senior Director / General Manager
+    "部長": "Director",                 # Director / General Manager
+    "担当部長": "Director",             # Director (in charge)
+    "室長": "Director",                 # Head of Office / Director
+    "ジェネラルマネージャー": "Director",  # General Manager
+    "副部長": "Senior Manager",         # Deputy Director (DECISION: confirm)
+    "次長": "Senior Manager",           # Deputy General Manager (DECISION: confirm)
+    "グループマネージャー": "Manager",  # Group Manager
+    "グループ長": "Manager",     # Group Manager / Group Head
+    "シニアマネージャー": "Senior Manager",    # Senior Manager
+    "課長": "Manager",                  # Section Manager / Manager
+    "マネージャー": "Manager",          # Manager
+}
+
 DIRECTOR_AND_ABOVE = {"Executive", "Vice President", "Senior Director", "Director"}
 
 PERSONA_JOB_LEVELS = {
@@ -230,7 +371,7 @@ PERSONA_JOB_LEVELS = {
     "Offering & Portfolio": DIRECTOR_AND_ABOVE,
     "Senior Service Delivery": DIRECTOR_AND_ABOVE,
     "Client Sales": DIRECTOR_AND_ABOVE | {"Senior Manager", "Manager", "Entry Level"},
-    "Architects": {"Entry Level"},
+    "Architects": {"Senior Manager", "Manager", "Entry Level"}
 }
 
 # For these (persona, job level) combos, a keyword match is not enough on
@@ -304,13 +445,65 @@ def title_contains_word(title, word: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def tag_contact(title, raw_job_level) -> tuple:
-    """Returns (persona_type: str, is_ideal_persona: bool)."""
+def is_japan(region) -> bool:
+    if region is None or (isinstance(region, float) and pd.isna(region)):
+        return False
+    return str(region).strip().lower() == JAPAN_REGION.lower()
+
+
+def title_has_japanese(title) -> bool:
+    if title is None or (isinstance(title, float) and pd.isna(title)):
+        return False
+    return _JAPANESE_CHARS.search(str(title)) is not None
+
+
+def japanese_title_matches(title, persona: str) -> bool:
+    """Substring match against the Japanese keywords (no word boundaries in Japanese)."""
+    if title is None or (isinstance(title, float) and pd.isna(title)):
+        return False
+    t = str(title)
+    return any(kw in t for kw in JAPANESE_PERSONA_KEYWORDS.get(persona, []))
+
+
+def japanese_title_excluded(title) -> bool:
+    if title is None or (isinstance(title, float) and pd.isna(title)):
+        return False
+    t = str(title)
+    return any(kw in t for kw in JAPANESE_EXCLUSION_KEYWORDS)
+
+
+def japanese_title_level(title) -> str:
+    """Seniority tier from a Japanese title, or 'Unknown'. Longest terms are checked first."""
+    if title is None or (isinstance(title, float) and pd.isna(title)):
+        return "Unknown"
+    t = str(title)
+    for term in sorted(JAPANESE_TITLE_TIERS, key=len, reverse=True):
+        if term in t:
+            return JAPANESE_TITLE_TIERS[term]
+    return "Unknown"
+
+
+def tag_contact(title, raw_job_level, region=None) -> tuple:
+    """Returns (persona_type: str, is_ideal_persona: bool).
+
+    1. English keywords are checked first, for every region.
+    2. If none qualify and the row is Activity Region L2 == Japan, the Japanese
+       keywords are checked as a fallback. Seniority always comes from the
+       Job Level column.
+    """
     if title_excluded(title):
+        return "", False
+    if is_japan(region) and japanese_title_excluded(title):
         return "", False
 
     level = normalize_job_level(raw_job_level)
 
+    # Job Level fallback: for Japan rows with no usable Job Level, derive the
+    # tier from the Japanese title. A filled-in Job Level is never overridden.
+    if level == "Unknown" and is_japan(region):
+        level = japanese_title_level(title)
+
+    # 1. English keywords
     for persona in PERSONA_PRIORITY:
         if not title_matches(title, persona) or level not in PERSONA_JOB_LEVELS[persona]:
             continue
@@ -321,12 +514,27 @@ def tag_contact(title, raw_job_level) -> tuple:
 
         return persona, True
 
+    # 2. Japan fallback
+    if is_japan(region) and title_has_japanese(title):
+        for persona in PERSONA_PRIORITY:
+            if persona not in JAPANESE_PERSONA_KEYWORDS:
+                continue
+            if not japanese_title_matches(title, persona) or level not in PERSONA_JOB_LEVELS[persona]:
+                continue
+            return persona, True
+
     return "", False
 
 
-def tag_dataframe(df: pd.DataFrame, title_col: str, level_col: str, id_col: str = None) -> pd.DataFrame:
+def tag_dataframe(df: pd.DataFrame, title_col: str, level_col: str, id_col: str = None,
+                  region_col: str = None) -> pd.DataFrame:
+    has_region = region_col is not None and region_col in df.columns
     results = df.apply(
-        lambda row: tag_contact(row.get(title_col), row.get(level_col)),
+        lambda row: tag_contact(
+            row.get(title_col),
+            row.get(level_col),
+            row.get(region_col) if has_region else None,
+        ),
         axis=1,
         result_type="expand",
     )
@@ -349,14 +557,15 @@ def tag_dataframe(df: pd.DataFrame, title_col: str, level_col: str, id_col: str 
 # ---------------------------------------------------------------------------
 
 
-def process_file(input_path: str, output_path: str, title_col: str, level_col: str, id_col: str = None) -> None:
+def process_file(input_path: str, output_path: str, title_col: str, level_col: str,
+                 id_col: str = None, region_col: str = None) -> None:
     # Input can be .xlsx/.xls or .csv; output is always written as CSV.
     if input_path.lower().endswith((".xlsx", ".xls")):
         df = pd.read_excel(input_path)
     else:
         df = pd.read_csv(input_path)
 
-    df = tag_dataframe(df, title_col, level_col, id_col)
+    df = tag_dataframe(df, title_col, level_col, id_col, region_col)
     df = df[df[title_col].notna() & (df[title_col].astype(str).str.strip() != "")]
 
     if not output_path.lower().endswith(".csv"):
@@ -379,13 +588,16 @@ def main():
     parser.add_argument("--level-col", default="Job Level")
     parser.add_argument("--id-col", default="Lead or Contact ID",
                          help="Column after which Persona Type / Partner Ideal Persona are inserted")
+    parser.add_argument("--region-col", default="Activity Region L2",
+                         help="Column used for the Japan fallback (Japan rows only)")
     args = parser.parse_args()
 
     if not args.input_file or not args.output_file:
-        print("Usage: python new_logic.py input.xlsx output.csv", file=sys.stderr)
+        print("Usage: python logic_new.py input.xlsx output.csv", file=sys.stderr)
         sys.exit(1)
 
-    process_file(args.input_file, args.output_file, args.title_col, args.level_col, args.id_col)
+    process_file(args.input_file, args.output_file, args.title_col, args.level_col,
+                 args.id_col, args.region_col)
 
 
 if __name__ == "__main__":
