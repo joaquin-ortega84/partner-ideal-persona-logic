@@ -88,7 +88,7 @@ PERSONA_KEYWORDS = {
         "end user services", "end user computing", "end user devices", "eus",
         "endpoint", "end point", "euc", "compute", "computing", "post de travail", "end user support",
         "dex", "dx", "digital experience", "employee experience", "user experience", "eux", "experience management", "poste de travail",
-        "service desk", "desktop", "desktops", "workforce solution",
+        "service desk", "desktop", "desktops", "workforce solution", "help desk"
     ],
 
     "DEX Managers": [
@@ -97,7 +97,7 @@ PERSONA_KEYWORDS = {
         "end user services", "end user computing", "end user devices", "eus", "dx", "dxp",
         "endpoint", "end point", "euc", "compute", "computing", "post de travail", "end user support",
         "dex", "digital experience", "employee experience", "user experience", "eux", "experience management", "poste de travail",
-        "service desk", "desktop", "desktops", "workforce solutions",
+        "service desk", "desktop", "desktops", "workforce solutions", "help desk"
     ],
 
     "Alliance & Partnerships": [
@@ -665,11 +665,11 @@ def main():
     parser = argparse.ArgumentParser(description="Tag contacts with the Partner Ideal Persona model.")
     parser.add_argument("input_file", nargs="?", help="Path to input .xlsx or .csv")
     parser.add_argument("output_file", nargs="?", help="Path to write tagged output (always CSV)")
-    parser.add_argument("--title-col", default="CM Title")
-    parser.add_argument("--level-col", default="LeadorContact.Job_Level")
-    parser.add_argument("--id-col", default="Lead or Contact ID",
+    parser.add_argument("--title-col", default="Title")
+    parser.add_argument("--level-col", default="Job Level")
+    parser.add_argument("--id-col", default="Contact ID",
                          help="Column after which Persona Type / Partner Ideal Persona are inserted")
-    parser.add_argument("--region-col", default="Activity Region L2",
+    parser.add_argument("--region-col", default="Territory Region L2",
                          help="Column used for the Japan fallback (Japan rows only)")
     parser.add_argument("--account-type-col", default="Account Type",
                          help="Column checked for Partner / Potential Partner")

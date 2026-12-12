@@ -1,0 +1,79 @@
+[    2.5s] Read raw_data/model_input.csv
+[    2.8s] Input: 453,513 rows, 208,707 unique titles, 24,545 blank titles (skipped)
+  Job Level after normalizing : {'Unknown': 128810, 'Manager': 76870, 'Entry Level': 71770, 'Director': 65111, 'Vice President': 52072, 'Executive': 40195, 'Senior Director': 9398, 'Senior Manager': 9287}
+  !! Job Level values NOT in LEVEL_ALIASES (treated as Unknown): {'Unknown': 101705, 'Analyst': 18053, 'Consultant': 9052}
+  Account Type buckets        : {'other': 328660, 'missing': 63492, 'partner': 54401, 'potential partner': 6960}
+  Raw Account Type values bucketed as 'other': {'potential customer': 187559, 'customer': 45130, 'msp customer': 32058, 'former customer': 28908, 'indirect customer': 27436, 'reserved for administration': 3989, 'former partner': 2653, 'qualified-out partner': 516, 'press': 126, 'vendor': 117}
+[    3.4s] Labeling every unique title/level x 4 account types with the rules (can take a while)...
+[  109.0s] Training table: 875,436 rows = 208,679 unique titles (x job level / region variants) x 4 account types
+[  111.5s] Split by title -> train 612,636 rows / 146,075 titles | validation 131,480 / 31,302 | test 131,320 / 31,302
+
+Positives per persona, by account type (training table):
+account_type           missing  other  partner  potential partner   total
+it_leadership            51212  51212    51212              51212  204848
+dex                       9946   9946     9946               9946   39784
+alliance_partnerships        0      0     1266               1266    2532
+offering_portfolio           0      0      857                857    1714
+service_delivery          6089   6089     6089               6089   24356
+client_sales                 0      0     2315               2315    4630
+architect                 2127   2127     2127               2127    8508
+[  111.7s] Fitting TF-IDF + one XGBoost model per persona...
+[  111.7s] Building title n-gram features...
+[  151.0s] Feature matrix: 612,636 rows x 153,824 columns
+[  468.7s] Trained it_leadership (1/7)
+[  705.5s] Trained dex (2/7)
+[  910.3s] Trained alliance_partnerships (3/7)
+[ 1135.4s] Trained offering_portfolio (4/7)
+[ 1380.7s] Trained service_delivery (5/7)
+[ 1604.3s] Trained client_sales (6/7)
+[ 1795.5s] Trained architect (7/7)
+[ 1796.0s] Fitted. Features: 153,812 title n-grams + job level + account type one-hots
+[ 1812.1s] Thresholds tuned on the validation split: {'it_leadership': 0.5, 'dex': 0.073, 'alliance_partnerships': 0.5, 'offering_portfolio': 0.5, 'service_delivery': 0.5, 'client_sales': 0.5, 'architect': 0.5}
+Validation result at these thresholds (they were tuned here, so this is optimistic):
+
+Ideal Persona (True/False): precision 0.952  recall 0.983  f1 0.967  true=39302  predicted=40588
+
+=== Test split (labels from rules, with safety mask) (131320 rows) ===
+persona                  precision   recall     f1  support
+it_leadership                0.975    0.988  0.981    30472
+dex                          0.863    0.996  0.925     6020
+alliance_partnerships        0.961    0.970  0.965      402
+offering_portfolio           0.920    0.885  0.902      260
+service_delivery             0.951    0.930  0.940     3636
+client_sales                 0.864    0.838  0.851      714
+architect                    0.859    0.885  0.871     1180
+
+Any persona, by account type:
+  missing            precision 0.955  recall 0.986  n=32830
+  other              precision 0.955  recall 0.986  n=32830
+  partner            precision 0.953  recall 0.983  n=32830
+  potential partner  precision 0.953  recall 0.983  n=32830
+
+Ideal Persona (True/False): precision 0.954  recall 0.984  f1 0.969  true=38952  predicted=40186
+Persona Type accuracy where Ideal Persona is correctly True: 0.992 (n=38344)
+predicted type         alliance_partnerships  architect  client_sales   dex  it_leadership   none  offering_portfolio  service_delivery
+true type                                                                                                                              
+alliance_partnerships                    370          0             0     0              0     12                   0                 0
+architect                                  0       1044             2     8              0    126                   0                 0
+client_sales                               6          2           582     8             24     74                   0                 4
+dex                                        0         12             6  5914              4     18                   0                 0
+it_leadership                              0          0            18   160          28558    306                   4                20
+none                                      16        158            68   772            738  90526                  16                74
+offering_portfolio                         0          0             0     0             20     10                 228                 0
+service_delivery                           0          0             2     8             16     62                   0              1324
+
+Flip test (share of gated positives still ON after account type -> other / missing):
+  alliance_partnerships    n=406    other: 0.0%  missing: 0.0%
+  client_sales             n=692    other: 0.0%  missing: 0.0%
+  offering_portfolio       n=250    other: 0.0%  missing: 0.0%
+
+Top features per persona (what the model looks at):
+  it_leadership          'recto', 'ogy', 'job_level_Vice President', 'ectu', 'ology', 're', 'nf', 'job_level_Manager'
+  dex                    'user ', 'ace ', 'ace', 'perie', 'job_level_Director', 'rkpla', ' desk', ' end'
+  alliance_partnerships  'ship', 'llian', 'aders', 'rd', 'hip', ' sh', 'elat', 'tners'
+  offering_portfolio     'rtfol', 'olu', 'rise ', 'job_level_Manager', ' ente', 'ger', ' solu', 'job_level_Unknown'
+  service_delivery       'ivery', 'ector', 'rec', 'pplic', 'rvice', 'ger', 'ager', 'serv'
+  client_sales           'busi', 'ount ', 'resal', 'clien', 'ness ', 'sales', 'opmen', 'lopme'
+  architect              'hitec', 'solu', 'itect', ' arch', 'nager', 'nterp', 'cto', 'job_level_Manager'
+
+Model saved to persona_model.joblib

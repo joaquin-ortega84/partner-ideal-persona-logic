@@ -66,8 +66,31 @@ from xgboost import XGBClassifier
 try:
     from tqdm import tqdm          # progress bars: pip install tqdm
 except ImportError:                # the script still works without them
-    def tqdm(iterable=None, **kwargs):
-        return iterable
+    class tqdm:                    # minimal stand-in that shows nothing
+        def __init__(self, iterable=None, **kwargs):
+            self.iterable = iterable
+        def __iter__(self):
+            return iter(self.iterable)
+        def update(self, n=1):
+            pass
+        def set_description(self, desc):
+            pass
+        def close(self):
+            pass
+
+try:
+    from xgboost.callback import TrainingCallback
+
+    class _TreeBar(TrainingCallback):
+        """Advances the progress bar by one for every tree XGBoost builds."""
+        def __init__(self, bar):
+            self.bar = bar
+
+        def after_iteration(self, model, epoch, evals_log):
+            self.bar.update(1)
+            return False
+except ImportError:
+    _TreeBar = None
 
 # ---------------------------------------------------------------------------
 # Config (policy lives here, not in the model)
@@ -81,7 +104,7 @@ PERSONAS = [
 # Highest priority first. Same order as PERSONA_PRIORITY in the rules module.
 PRIORITY = [
     "architect", "client_sales", "alliance_partnerships", "offering_portfolio",
-    "dex", "service_delivery", "it_leadership",
+    "dex", "it_leadership", "service_delivery",
 ]
 
 GATED = {"alliance_partnerships", "offering_portfolio", "client_sales"}
@@ -263,13 +286,22 @@ def make_features(df: pd.DataFrame, cols, aliases) -> pd.DataFrame:
     }, index=df.index)
 
 
-def build_training_data(df: pd.DataFrame, cols, fl):
-    """Unique (title, level, region, local title) x 4 account buckets, labeled by the rules."""
+def build_training_data(df: pd.DataFrame, cols, fl, max_titles: int = 0):
+    """Unique (title, level, region, local title) x 4 account buckets, labeled by the rules.
+    max_titles > 0 keeps only that many unique titles (random, fixed seed) for quick test runs."""
     base_cols = [c for c in (cols.title, cols.level, cols.region, cols.local)
                  if c and c in df.columns]
     base = df[base_cols].copy()
     base = base[base[cols.title].notna() & (base[cols.title].astype(str).str.strip() != "")]
     base = base.drop_duplicates().reset_index(drop=True)
+
+    if max_titles:
+        key = base[cols.title].astype(str).str.strip().str.lower()
+        all_titles = key.unique()
+        if len(all_titles) > max_titles:
+            keep = set(pd.Series(all_titles).sample(max_titles, random_state=42))
+            base = base[key.isin(keep)].reset_index(drop=True)
+            log(f"QUICK RUN: using {max_titles:,} of {len(all_titles):,} unique titles")
 
     data = base.merge(pd.DataFrame({cols.account: ACCOUNT_BUCKETS}), how="cross")
 
@@ -290,32 +322,49 @@ def build_training_data(df: pd.DataFrame, cols, fl):
 # Model
 # ---------------------------------------------------------------------------
 
-def build_pipeline(min_df: int = 2) -> Pipeline:
+def build_pipeline(min_df: int = 2, n_estimators: int = 300, max_features=None) -> Pipeline:
     features = ColumnTransformer([
         ("title", TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5),
-                                  lowercase=True, min_df=min_df), "text"),
+                                  lowercase=True, min_df=min_df,
+                                  max_features=max_features), "text"),
         ("cats", OneHotEncoder(handle_unknown="ignore"), ["job_level", "account_type"]),
     ])
     clf = MultiOutputClassifier(XGBClassifier(
-        n_estimators=300, learning_rate=0.05, max_depth=6,
+        n_estimators=n_estimators, learning_rate=0.05, max_depth=6,
         tree_method="hist", eval_metric="logloss", n_jobs=-1, random_state=42,
     ))
     return Pipeline([("features", features), ("clf", clf)])
 
 
-def fit_model(X: pd.DataFrame, Y: pd.DataFrame, min_df: int = 2) -> Pipeline:
+def fit_model(X: pd.DataFrame, Y: pd.DataFrame, min_df: int = 2,
+              n_estimators: int = 300, max_features=None) -> Pipeline:
     """Same model as build_pipeline, fitted one persona at a time so progress can be shown."""
-    pipe = build_pipeline(min_df)
+    pipe = build_pipeline(min_df, n_estimators, max_features)
     features = pipe.named_steps["features"]
     log("Building title n-gram features...")
     Xt = features.fit_transform(X)
     log(f"Feature matrix: {Xt.shape[0]:,} rows x {Xt.shape[1]:,} columns")
     base = pipe.named_steps["clf"].estimator
+    n_trees = base.get_params()["n_estimators"]
     estimators = []
-    for p in tqdm(PERSONAS, desc="Training persona models", unit="model"):
+    bar = tqdm(total=len(PERSONAS) * n_trees, desc="Training", unit="tree")
+    for i, p in enumerate(PERSONAS, 1):
+        bar.set_description(f"Training {p} ({i}/{len(PERSONAS)})")
         est = clone(base)
-        est.fit(Xt, Y[p])
+        try:                                   # per-tree progress; optional, never blocks training
+            est.set_params(callbacks=[_TreeBar(bar)])
+            est.fit(Xt, Y[p])
+        except Exception:
+            est = clone(base)
+            est.fit(Xt, Y[p])
+            bar.update(n_trees)
+        try:
+            est.set_params(callbacks=None)     # the bar can't be saved with the model
+        except Exception:
+            pass
         estimators.append(est)
+        log(f"Trained {p} ({i}/{len(PERSONAS)})")
+    bar.close()
     clf = MultiOutputClassifier(base)
     clf.estimators_ = estimators
     return Pipeline([("features", features), ("clf", clf)])
@@ -618,7 +667,13 @@ def cmd_train(args, cols):
     log(f"Read {args.input}")
     describe_input(df, cols, fl.LEVEL_ALIASES)
     log("Labeling every unique title/level x 4 account types with the rules (can take a while)...")
-    X, Y = build_training_data(df, cols, fl)
+    if args.quick:
+        args.max_titles = args.max_titles or 3000
+        args.n_estimators = min(args.n_estimators, 100)
+        args.max_features = args.max_features or 5000
+        log(f"--quick: max {args.max_titles:,} titles, {args.n_estimators} trees per model, "
+            f"{args.max_features:,} title n-grams")
+    X, Y = build_training_data(df, cols, fl, args.max_titles)
     log(f"Training table: {len(X):,} rows = {X['text'].str.lower().nunique():,} unique titles "
         f"(x job level / region variants) x {len(ACCOUNT_BUCKETS)} account types")
 
@@ -664,7 +719,7 @@ def cmd_train(args, cols):
           .groupby("account_type").sum().T.assign(total=Y.sum()).to_string())
 
     log("Fitting TF-IDF + one XGBoost model per persona...")
-    model = fit_model(X.iloc[tr], Y.iloc[tr], args.min_df)
+    model = fit_model(X.iloc[tr], Y.iloc[tr], args.min_df, args.n_estimators, args.max_features)
     n_ngrams = len(model.named_steps["features"].named_transformers_["title"].vocabulary_)
     log(f"Fitted. Features: {n_ngrams:,} title n-grams + job level + account type one-hots")
 
@@ -705,6 +760,9 @@ def cmd_predict(args, cols):
         raise SystemExit(f"Column(s) not found in input: {missing}")
 
     log(f"Read {args.input}")
+    if args.sample and args.sample < len(df):
+        df = df.sample(args.sample, random_state=42).reset_index(drop=True)
+        log(f"Using a random sample of {args.sample:,} rows (fixed seed, so reruns give the same rows)")
     describe_input(df, cols, art["level_aliases"])
     X = make_features(df, cols, art["level_aliases"])
     blank = X["text"] == ""
@@ -760,6 +818,14 @@ def main():
                    help="Python module with the rules (without .py)")
     t.add_argument("--min-precision", type=float, default=0.95)
     t.add_argument("--min-df", type=int, default=2)
+    t.add_argument("--max-titles", type=int, default=0,
+                   help="Train on only N random unique titles (for quick test runs)")
+    t.add_argument("--n-estimators", type=int, default=300,
+                   help="Trees per persona model (fewer = faster)")
+    t.add_argument("--max-features", type=int, default=None,
+                   help="Cap on title n-gram features (fewer = faster)")
+    t.add_argument("--quick", action="store_true",
+                   help="Fast test run: 3000 titles, 100 trees, 5000 n-grams (unless set explicitly)")
 
     lb = sub.add_parser("label", help="Label rows with the rules and write a file to review")
     add_common(lb)
@@ -780,6 +846,8 @@ def main():
     pr.add_argument("--model", default="persona_model.joblib")
     pr.add_argument("--output", required=True)
     pr.add_argument("--keep-probs", action="store_true")
+    pr.add_argument("--sample", type=int, default=0,
+                    help="Score only a random sample of N rows (for a quick look)")
     pr.add_argument("--all-personas", action="store_true",
                     help="Also write every persona the contact qualifies for, not only the top one")
 
